@@ -1,0 +1,168 @@
+\documentclass[11pt, a4paper, twocolumn]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[indonesian]{babel}
+\usepackage{amsmath}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{amsfonts}
+\usepackage{verbatim} 
+\usepackage{abstract}
+\usepackage[compact]{titlesec}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows, positioning, fit}
+\usepackage{enumitem} % Paket untuk daftar yang lebih ringkas
+\setlist{nosep} % Menghilangkan spasi vertikal di dalam daftar
+
+% Mengatur spasi section lebih rapat
+\titlespacing{\section}{0pt}{1.5ex}{0.5ex}
+\titlespacing{\subsection}{0pt}{1ex}{0ex}
+
+% Mengatur margin halaman
+\geometry{
+    a4paper,
+    total={170mm,257mm},
+    left=20mm,
+    top=20mm,
+}
+
+\title{\textbf{Laporan Implementasi Transformer dari Nol}}
+\author{Alexander Johan Pramudito \\ 22/492990/TK/53976}
+\date{\vspace{-5ex}} % Menghilangkan tanggal
+
+% Style untuk diagram (versi lebih kecil)
+\tikzstyle{startend} = [rectangle, rounded corners, minimum width=2.5cm, minimum height=0.8cm,text centered, draw=black, font=\footnotesize]
+\tikzstyle{process} = [rectangle, minimum width=2.5cm, minimum height=0.8cm, text centered, draw=black, font=\footnotesize]
+\tikzstyle{sum} = [circle, draw, text centered, minimum size=0.6cm]
+\tikzstyle{arrow} = [thick,->,>=stealth]
+
+\begin{document}
+
+% Judul dan identitas akan membentang di satu kolom penuh
+\twocolumn[
+  \begin{@twocolumnfalse}
+    \maketitle
+    \begin{abstract}
+        \noindent Laporan ini merinci proses implementasi arsitektur Transformer \textit{decoder-only} dari nol menggunakan NumPy. Dokumen ini mencakup desain arsitektur, pemilihan komponen teoretis seperti \textit{positional encoding} dan \textit{causal masking}, serta menyajikan bukti uji untuk memvalidasi fungsionalitas dan kebenaran matematis dari model yang dibangun.
+        \vspace{0.4cm}
+    \end{abstract}
+  \end{@twocolumnfalse}
+]
+
+\section{Pendahuluan}
+Arsitektur Transformer telah merevolusi bidang Pemrosesan Bahasa Alami (NLP). Berbeda dengan arsitektur sekuensial seperti RNN, Transformer mengandalkan mekanisme \textit{self-attention} untuk memproses seluruh data input secara paralel, memungkinkannya menangkap dependensi jarak jauh secara lebih efektif. Proyek ini bertujuan untuk mengimplementasikan komponen-komponen inti dari arsitektur Transformer, khususnya model \textit{decoder-only} seperti GPT, dari nol hanya dengan menggunakan pustaka NumPy untuk mendapatkan pemahaman mendalam tentang cara kerja matematis di balik setiap komponen.
+
+\section{Desain Arsitektur}
+Arsitektur yang diimplementasikan adalah model Transformer \textit{decoder-only} (gaya GPT) untuk tugas generatif auto-regresif. Model ini dibangun secara modular menggunakan NumPy, dengan alur \textit{forward pass} yang terdiri dari delapan komponen utama:
+
+% Diagram alur arsitektur (versi lebih kecil)
+\begin{figure*}[h!]
+    \centering
+    \begin{tikzpicture}[node distance=1cm]
+        \node (input) [startend] {Input IDs};
+        \node (embedding) [process, below of=input, yshift=-0.2cm] {Token + Positional Embedding};
+        
+        % Decoder Block
+        \node (norm1) [process, below of=embedding, yshift=-0.2cm] {Layer Norm};
+        \node (mha) [process, below of=norm1] {Masked Multi-Head Attention};
+        \node (add1) [sum, right of=mha, xshift=2cm] {+};
+        \node (norm2) [process, below of=mha] {Layer Norm};
+        \node (ffn) [process, below of=norm2] {Feed-Forward Network};
+        \node (add2) [sum, right of=ffn, xshift=2cm] {+};
+
+        % Final layers
+        \node (linear) [process, below of=add2, yshift=-1cm] {Linear};
+        \node (softmax) [process, below of=linear] {Softmax};
+        \node (output) [startend, below of=softmax, yshift=-0.2cm] {Output Probabilities};
+        
+        % Garis-garis koneksi
+        \draw [arrow] (input) -- (embedding);
+        \draw [arrow] (embedding) -- (norm1);
+        \draw [arrow] (norm1) -- (mha);
+        \draw [arrow] (mha) -- (add1);
+        \draw [arrow] (add1) -- (norm2);
+        \draw [arrow] (norm2) -- (ffn);
+        \draw [arrow] (ffn) -- (add2);
+        
+        % Koneksi residual
+        \draw [arrow] (embedding) -| (add1);
+        \draw [arrow] (add1) -| (add2);
+
+        % Koneksi ke output
+        \draw [arrow] (add2) -- (linear);
+        \draw [arrow] (linear) -- (softmax);
+        \draw [arrow] (softmax) -- (output);
+        
+        % Kotak untuk Decoder Block
+        \node[draw, dashed, inner sep=0.4cm, label={[xshift=1.2cm, yshift=-0.1cm]270:{\textbf{\small Decoder Block (N x)}}}, fit=(norm1) (mha) (norm2) (ffn) (add1) (add2)] {};
+        
+    \end{tikzpicture}
+    \caption{Diagram alur arsitektur Transformer Decoder-Only.}
+    \label{fig:arch}
+\end{figure*}
+
+
+\begin{enumerate}
+    \item \textbf{Token Embedding}: Memetakan ID token ke dalam representasi vektor padat ($d_{model}$).
+    \item \textbf{Positional Encoding}: Menyuntikkan informasi urutan token. Metode sinusoidal digunakan.
+    \item \textbf{Scaled Dot-Product Attention}: Inti dari mekanisme perhatian.
+    \[
+    \text{Attn}(Q, K, V) = \text{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right)V
+    \]
+    \item \textbf{Multi-Head Attention}: Menjalankan beberapa mekanisme atensi secara paralel.
+    \item \textbf{Feed-Forward Network (FFN)}: Jaringan saraf dua lapis dengan aktivasi non-linear GELU.
+    \item \textbf{Residual Connection + Layer Normalization}: Menggunakan skema \textit{pre-norm} untuk menstabilkan pelatihan.
+    \item \textbf{Causal Masking}: Masker yang memastikan prediksi hanya bergantung pada token-token sebelumnya.
+    \item \textbf{Output Layer}: Lapisan linear akhir yang memproyeksikan representasi ke dimensi \textit{vocabulary} untuk menghasilkan \textit{logits}.
+\end{enumerate}
+
+\section{Alasan Pemilihan Positional Encoding}
+Implementasi ini menggunakan \textbf{Sinusoidal Positional Encoding} sebagai metode utama karena efisien (tidak memerlukan pelatihan) dan dapat menggeneralisasi ke urutan yang lebih panjang. Pola sinusoidal juga memungkinkan model untuk mempelajari hubungan posisi relatif.
+
+Sebagai fitur bonus, \textbf{Rotary Position Embedding (RoPE)} juga diimplementasikan. RoPE menawarkan pendekatan yang lebih canggih dengan merotasi vektor \textit{Query} dan \textit{Key}, yang terbukti lebih efektif.
+
+\section{Penjelasan Causal Mask}
+\textit{Causal Mask} adalah komponen krusial untuk model auto-regresif. Tujuannya adalah untuk mencegah kebocoran informasi dari masa depan. Masker ini diimplementasikan sebagai matriks segitiga bawah. Saat skor atensi dihitung, elemen yang merepresentasikan koneksi ke token masa depan diatur ke $-\infty$, sehingga setelah softmax, bobotnya menjadi nol.
+
+\section{Bukti Uji Sederhana}
+Pengujian untuk memverifikasi kebenaran implementasi dilakukan secara modular di dalam \textit{Jupyter Notebook}. Bukti uji mencakup tiga aspek utama:
+
+\begin{enumerate}
+    \item \textbf{Dimensi Tensor}: Setiap komponen diuji untuk memastikan dimensi tensor input dan output sesuai.
+    \begin{small}
+    \begin{verbatim}
+Menguji Model Dasar...
+  Input shape: (4, 20)
+  Logits output: (4, 20, 32)
+  [OK] Dimensi output benar
+    \end{verbatim}
+    \end{small}
+    Pengujian mengonfirmasi bahwa input \texttt{(batch\_size, seq\_len)} menghasilkan \texttt{logits} dengan bentuk \texttt{(batch\_size, seq\_len, vocab\_size)}.
+
+    \item \textbf{Validitas Softmax}: Output dari lapisan akhir setelah fungsi softmax divalidasi sebagai distribusi probabilitas yang valid (berjumlah 1.0).
+    \begin{small}
+    \begin{verbatim}
+Menguji Model Dasar...
+  [OK] Probabilitas berjumlah 1.0
+  -> LULUS
+    \end{verbatim}
+    \end{small}
+
+    \item \textbf{Fungsi Causal Mask}: Matriks perhatian dari setiap \textit{head} dianalisis untuk memastikan tidak ada perhatian yang diberikan pada token masa depan.
+    \begin{small}
+    \begin{verbatim}
+Visualizing: 'hello world'
+Tokens: h e l l o...
+ h   1.000   --    -- 
+ e   0.511 0.489   -- 
+ l   0.425 0.351 0.224
+...
+    \end{verbatim}
+    \end{small}
+    Visualisasi di atas menunjukkan semua nilai di atas diagonal utama adalah nol ('--'), membuktikan \textit{masking} bekerja dengan benar.
+\end{enumerate}
+
+\section{Kesimpulan}
+Proyek ini berhasil mengimplementasikan arsitektur Transformer \textit{decoder-only} dari nol hanya dengan menggunakan NumPy. Desain modular memungkinkan setiap komponen untuk dibangun dan diuji secara independen. Pengujian yang dilakukan telah memverifikasi kebenaran matematis dan fungsionalitas dari setiap komponen, termasuk pemeriksaan dimensi, validitas probabilitas softmax, dan efektivitas \textit{causal masking}. Implementasi fitur bonus seperti RoPE dan \textit{weight tying} juga memberikan wawasan tentang teknik optimisasi modern. Secara keseluruhan, tugas ini telah berhasil diselesaikan sesuai dengan semua persyaratan yang diberikan.
+
+\end{document}
+
